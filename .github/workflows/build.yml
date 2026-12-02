@@ -1,0 +1,376 @@
+name: Build Paper Launcher
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/paper/launcher app/src/main/res/values
+          cat > settings.gradle.kts <<'PAPER_EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "PaperLauncher"
+          include(":app")
+          PAPER_EOF
+          cat > build.gradle.kts <<'PAPER_EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          PAPER_EOF
+          cat > gradle.properties <<'PAPER_EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          PAPER_EOF
+          cat > app/build.gradle.kts <<'PAPER_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+          android {
+              namespace = "com.paper.launcher"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.paper.launcher"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = true
+                      isShrinkResources = true
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+                      signingConfig = signingConfigs.getByName("debug") // lets you install the release build directly
+                  }
+              }
+              buildFeatures { compose = true }
+              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation("androidx.core:core-ktx:1.15.0")
+              implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+          }
+          PAPER_EOF
+          cat > app/src/main/AndroidManifest.xml <<'PAPER_EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+              <application android:label="Paper" android:theme="@style/Theme.Paper" android:allowBackup="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          PAPER_EOF
+          cat > app/src/main/res/values/themes.xml <<'PAPER_EOF'
+          <resources>
+              <style name="Theme.Paper" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">#F3EDE0</item>
+              </style>
+          </resources>
+          PAPER_EOF
+          cat > app/src/main/java/com/paper/launcher/MainActivity.kt <<'PAPER_EOF'
+          package com.paper.launcher
+
+          import android.app.Activity
+          import android.content.*
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.BackHandler
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.gestures.detectTapGestures
+          import androidx.compose.foundation.gestures.detectVerticalDragGestures
+          import androidx.compose.foundation.interaction.MutableInteractionSource
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.lazy.itemsIndexed
+          import androidx.compose.foundation.text.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.SolidColor
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.platform.LocalView
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.input.ImeAction
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.compose.ui.window.Dialog
+          import androidx.core.content.ContextCompat
+          import androidx.core.view.WindowCompat
+          import androidx.lifecycle.compose.LifecycleStartEffect
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.time.LocalDate
+          import java.time.LocalDateTime
+          import java.time.format.DateTimeFormatter
+          import java.time.temporal.IsoFields
+          import java.util.Locale
+
+          // ---------- palette ----------
+          class Palette(val bg: Color, val ink: Color, val faint: Color, val dark: Boolean)
+          val Paper = Palette(Color(0xFFF3EDE0), Color(0xFF2A2622), Color(0xFF8C8374), false)
+          val Night = Palette(Color(0xFF0E0D0B), Color(0xFFDCD4C4), Color(0xFF7D766A), true) // near-black: saves power on AMOLED
+
+          // ---------- date styles ----------
+          private fun LocalDate.f(p: String) = format(DateTimeFormatter.ofPattern(p, Locale.getDefault()))
+          val dateStyles = listOf(
+              "Classic" to { d: LocalDate -> d.f("EEEE, d MMMM") },
+              "Short" to { d: LocalDate -> d.f("EEE d MMM") },
+              "Numeric" to { d: LocalDate -> d.f("dd · MM · yyyy") },
+              "Long" to { d: LocalDate -> d.f("EEEE, d MMMM yyyy") },
+              "Journal" to { d: LocalDate -> d.f("MMMM d") },
+              "Day of year" to { d: LocalDate -> "day ${d.dayOfYear} of ${d.year}" },
+              "Week" to { d: LocalDate -> "week ${d.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)} · ${d.f("EEEE")}" },
+          )
+
+          // ---------- prefs ----------
+          class Prefs(c: Context) {
+              private val sp = c.getSharedPreferences("paper", 0)
+              var dateStyle by mutableIntStateOf(sp.getInt("ds", 0))
+              var upper by mutableStateOf(sp.getBoolean("up", false))
+              var showTime by mutableStateOf(sp.getBoolean("st", true))
+              var h24 by mutableStateOf(sp.getBoolean("h24", false))
+              var theme by mutableIntStateOf(sp.getInt("th", 0)) // 0 paper, 1 night, 2 system
+              val pinned = mutableStateListOf<String>().apply { addAll(sp.getString("pin", "")!!.split("\n").filter { it.isNotEmpty() }) }
+              fun save() = sp.edit().putInt("ds", dateStyle).putBoolean("up", upper).putBoolean("st", showTime)
+                  .putBoolean("h24", h24).putInt("th", theme).putString("pin", pinned.joinToString("\n")).apply()
+              fun dateText(d: LocalDate): String =
+                  dateStyles[dateStyle.coerceIn(dateStyles.indices)].second(d).let { if (upper) it.uppercase() else it }
+          }
+
+          // ---------- apps ----------
+          data class App(val label: String, val cn: ComponentName) { val key: String get() = cn.flattenToString() }
+
+          fun loadApps(c: Context): List<App> {
+              val pm = c.packageManager
+              val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+              return pm.queryIntentActivities(i, 0)
+                  .map { App(it.loadLabel(pm).toString(), ComponentName(it.activityInfo.packageName, it.activityInfo.name)) }
+                  .sortedBy { it.label.lowercase() }
+          }
+
+          fun launch(c: Context, a: App) = c.startActivity(
+              Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(a.cn)
+                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+          )
+
+          // ---------- activity ----------
+          class MainActivity : ComponentActivity() {
+              private var homeSignal by mutableIntStateOf(0)
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  enableEdgeToEdge()
+                  val prefs = Prefs(this)
+                  setContent { Launcher(prefs, homeSignal) }
+              }
+              override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); homeSignal++ } // Home button pressed
+          }
+
+          enum class Screen { Home, Drawer, Settings }
+
+          // ---------- small ui helpers ----------
+          @Composable
+          fun T(s: String, c: Color, size: Int = 18, m: Modifier = Modifier, w: FontWeight? = null, spacing: Int = 0) =
+              BasicText(s, m, style = TextStyle(color = c, fontSize = size.sp, fontFamily = FontFamily.Serif, fontWeight = w, letterSpacing = spacing.sp))
+
+          @OptIn(ExperimentalFoundationApi::class)
+          @Composable
+          fun Modifier.tap(onLong: (() -> Unit)? = null, onClick: () -> Unit): Modifier =
+              combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onLongClick = onLong, onClick = onClick)
+
+          @Composable
+          fun Opt(pal: Palette, label: String, value: String = "", onClick: () -> Unit) =
+              Row(Modifier.fillMaxWidth().tap { onClick() }.padding(vertical = 14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                  T(label, pal.ink); T(value, pal.faint)
+              }
+
+          // ---------- root ----------
+          @Composable
+          fun Launcher(p: Prefs, homeSignal: Int) {
+              val ctx = LocalContext.current
+              val pal = when (p.theme) { 0 -> Paper; 1 -> Night; else -> if (isSystemInDarkTheme()) Night else Paper }
+              var screen by remember { mutableStateOf(Screen.Home) }
+              var apps by remember { mutableStateOf(emptyList<App>()) }
+              var now by remember { mutableStateOf(LocalDateTime.now()) }
+              var menu by remember { mutableStateOf<App?>(null) }
+              val scope = rememberCoroutineScope()
+              val view = LocalView.current
+
+              LaunchedEffect(homeSignal) { screen = Screen.Home }
+              SideEffect {
+                  val w = (view.context as Activity).window
+                  WindowCompat.getInsetsController(w, view).apply {
+                      isAppearanceLightStatusBars = !pal.dark; isAppearanceLightNavigationBars = !pal.dark
+                  }
+              }
+              // Only listens while the launcher is visible: zero background work otherwise.
+              LifecycleStartEffect(Unit) {
+                  val reload = { scope.launch { apps = withContext(Dispatchers.IO) { loadApps(ctx) } }; Unit }
+                  val r = object : BroadcastReceiver() {
+                      override fun onReceive(c: Context, i: Intent) { if (i.action?.contains("PACKAGE") == true) reload() else now = LocalDateTime.now() }
+                  }
+                  ContextCompat.registerReceiver(ctx, r, IntentFilter().apply {
+                      addAction(Intent.ACTION_TIME_TICK); addAction(Intent.ACTION_TIMEZONE_CHANGED); addAction(Intent.ACTION_DATE_CHANGED)
+                  }, ContextCompat.RECEIVER_EXPORTED)
+                  ContextCompat.registerReceiver(ctx, r, IntentFilter().apply {
+                      addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED); addDataScheme("package")
+                  }, ContextCompat.RECEIVER_EXPORTED)
+                  now = LocalDateTime.now(); reload()
+                  onStopOrDispose { ctx.unregisterReceiver(r) }
+              }
+              BackHandler(screen != Screen.Home) { screen = Screen.Home }
+
+              val run: (App) -> Unit = { launch(ctx, it); screen = Screen.Home }
+              Box(Modifier.fillMaxSize().background(pal.bg).systemBarsPadding()) {
+                  when (screen) {
+                      Screen.Home -> Home(p, pal, now, apps, { screen = it }, run) { menu = it }
+                      Screen.Drawer -> Drawer(pal, apps, run) { menu = it }
+                      Screen.Settings -> SettingsScreen(p, pal, now.toLocalDate()) { screen = Screen.Home }
+                  }
+              }
+              menu?.let { a ->
+                  Dialog({ menu = null }) {
+                      Column(Modifier.background(pal.bg).border(1.dp, pal.faint).padding(24.dp)) {
+                          T(a.label.lowercase(), pal.faint, 14, Modifier.padding(bottom = 8.dp))
+                          val pinned = a.key in p.pinned
+                          Opt(pal, if (pinned) "unpin from home" else "pin to home") {
+                              if (pinned) p.pinned.remove(a.key) else if (p.pinned.size < 6) p.pinned.add(a.key)
+                              p.save(); menu = null
+                          }
+                          Opt(pal, "app info") {
+                              ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.cn.packageName}"))); menu = null
+                          }
+                          Opt(pal, "uninstall") {
+                              ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${a.cn.packageName}"))); menu = null
+                          }
+                      }
+                  }
+              }
+          }
+
+          // ---------- home ----------
+          @Composable
+          fun Home(p: Prefs, pal: Palette, now: LocalDateTime, apps: List<App>, open: (Screen) -> Unit, run: (App) -> Unit, menu: (App) -> Unit) {
+              var drag by remember { mutableFloatStateOf(0f) }
+              Column(
+                  Modifier.fillMaxSize()
+                      .pointerInput(Unit) { detectTapGestures(onLongPress = { open(Screen.Settings) }) }
+                      .pointerInput(Unit) {
+                          detectVerticalDragGestures(onDragStart = { drag = 0f }, onDragEnd = { if (drag < -150f) open(Screen.Drawer) }) { _, d -> drag += d }
+                      }
+                      .padding(horizontal = 32.dp, vertical = 48.dp),
+                  verticalArrangement = Arrangement.SpaceBetween
+              ) {
+                  Column(Modifier.padding(top = 64.dp)) {
+                      if (p.showTime) T(now.format(DateTimeFormatter.ofPattern(if (p.h24) "HH:mm" else "h:mm")), pal.ink, 76, w = FontWeight.Light)
+                      T(p.dateText(now.toLocalDate()), pal.faint, 18, spacing = 1)
+                  }
+                  Column {
+                      val list = p.pinned.mapNotNull { k -> apps.find { it.key == k } }
+                      if (list.isEmpty()) T("swipe up for apps · hold to customise", pal.faint, 14)
+                      list.forEach { a -> T(a.label.lowercase(), pal.ink, 26, Modifier.fillMaxWidth().tap({ menu(a) }) { run(a) }.padding(vertical = 10.dp)) }
+                  }
+              }
+          }
+
+          // ---------- drawer ----------
+          @Composable
+          fun Drawer(pal: Palette, apps: List<App>, run: (App) -> Unit, menu: (App) -> Unit) {
+              var q by remember { mutableStateOf("") }
+              val list = remember(q, apps) { apps.filter { it.label.contains(q.trim(), true) } }
+              Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 32.dp)) {
+                  BasicTextField(
+                      q, { q = it }, Modifier.fillMaxWidth().padding(vertical = 24.dp), singleLine = true,
+                      textStyle = TextStyle(color = pal.ink, fontSize = 22.sp, fontFamily = FontFamily.Serif),
+                      cursorBrush = SolidColor(pal.ink),
+                      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                      keyboardActions = KeyboardActions(onGo = { list.firstOrNull()?.let(run) }),
+                      decorationBox = { inner -> Box { if (q.isEmpty()) T("search", pal.faint, 22); inner() } }
+                  )
+                  LazyColumn {
+                      items(list, key = { it.key }) { a -> T(a.label, pal.ink, 20, Modifier.fillMaxWidth().tap({ menu(a) }) { run(a) }.padding(vertical = 12.dp)) }
+                  }
+              }
+          }
+
+          // ---------- settings ----------
+          @Composable
+          fun SettingsScreen(p: Prefs, pal: Palette, today: LocalDate, close: () -> Unit) {
+              val ctx = LocalContext.current
+              fun set(b: Prefs.() -> Unit) { p.b(); p.save() }
+              val onOff = { b: Boolean -> if (b) "on" else "off" }
+              LazyColumn(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 24.dp)) {
+                  item { T("date style", pal.faint, 14, Modifier.padding(vertical = 8.dp)) }
+                  itemsIndexed(dateStyles) { i, s ->
+                      Opt(pal, (if (p.dateStyle == i) "● " else "○ ") + s.second(today)) { set { dateStyle = i } }
+                  }
+                  item { Spacer(Modifier.height(24.dp)); T("display", pal.faint, 14, Modifier.padding(vertical = 8.dp)) }
+                  item { Opt(pal, "uppercase date", onOff(p.upper)) { set { upper = !upper } } }
+                  item { Opt(pal, "show clock", onOff(p.showTime)) { set { showTime = !showTime } } }
+                  item { Opt(pal, "24-hour clock", onOff(p.h24)) { set { h24 = !h24 } } }
+                  item { Opt(pal, "theme", listOf("paper", "night", "system")[p.theme]) { set { theme = (theme + 1) % 3 } } }
+                  item { Spacer(Modifier.height(24.dp)); T("launcher", pal.faint, 14, Modifier.padding(vertical = 8.dp)) }
+                  item { Opt(pal, "set as default launcher") { ctx.startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) } }
+                  item { Opt(pal, "done") { close() } }
+              }
+          }
+          PAPER_EOF
+      - name: Create signing key
+        run: |
+          mkdir -p ~/.android
+          keytool -genkey -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+      - name: Build APK
+        run: gradle assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper-launcher
+          path: app/build/outputs/apk/release/*.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Paper Launcher build ${{ github.run_number }}
+          files: app/build/outputs/apk/release/*.apk
