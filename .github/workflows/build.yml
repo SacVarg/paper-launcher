@@ -1,4 +1,4 @@
-name: Build Paper Launcher
+name: Build Paper Launcher v2
 on:
   push:
   workflow_dispatch:
@@ -100,30 +100,6 @@ jobs:
               </application>
           </manifest>
           PAPER_EOF
-          cat > app/src/main/res/values/themes.xml <<'PAPER_EOF'
-          <resources>
-              <style name="Theme.Paper" parent="android:Theme.Material.NoActionBar">
-                  <item name="android:windowBackground">#F3EDE0</item>
-              </style>
-          </resources>
-          PAPER_EOF
-          cat > app/src/main/res/values/colors.xml <<'PAPER_EOF'
-          <resources>
-              <color name="paper_bg">#F3EDE0</color>
-          </resources>
-          PAPER_EOF
-          cat > app/src/main/res/drawable/ic_fg.xml <<'PAPER_EOF'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#2A2622" android:pathData="M36,30h36v48h-36z"/>
-              <path android:fillColor="#F3EDE0" android:pathData="M42,40h24v3h-24z M42,48h24v3h-24z M42,56h16v3h-16z"/>
-          </vector>
-          PAPER_EOF
-          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'PAPER_EOF'
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@color/paper_bg"/>
-              <foreground android:drawable="@drawable/ic_fg"/>
-          </adaptive-icon>
-          PAPER_EOF
           cat > app/src/main/java/com/paper/launcher/MainActivity.kt <<'PAPER_EOF'
           package com.paper.launcher
 
@@ -146,7 +122,26 @@ jobs:
           import androidx.compose.foundation.lazy.itemsIndexed
           import androidx.compose.foundation.text.*
           import androidx.compose.runtime.*
+          import androidx.compose.foundation.lazy.rememberLazyListState
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.ui.Alignment
           import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.drawWithCache
+          import androidx.compose.ui.geometry.CornerRadius
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.geometry.Size
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Path
+          import androidx.compose.ui.graphics.StrokeCap
+          import androidx.compose.ui.graphics.StrokeJoin
+          import androidx.compose.ui.graphics.drawscope.DrawScope
+          import androidx.compose.ui.graphics.drawscope.Fill
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.unit.Dp
+          import kotlin.math.PI
+          import kotlin.math.cos
+          import kotlin.math.sin
+          import kotlin.random.Random
           import androidx.compose.ui.graphics.Color
           import androidx.compose.ui.graphics.SolidColor
           import androidx.compose.ui.input.pointer.pointerInput
@@ -173,32 +168,34 @@ jobs:
 
           // ---------- palette ----------
           class Palette(val bg: Color, val ink: Color, val faint: Color, val dark: Boolean)
-          val Paper = Palette(Color(0xFFF3EDE0), Color(0xFF2A2622), Color(0xFF8C8374), false)
+          val Paper = Palette(Color(0xFFEFECE4), Color(0xFF1E1C1A), Color(0xFF857F74), false)
           val Night = Palette(Color(0xFF0E0D0B), Color(0xFFDCD4C4), Color(0xFF7D766A), true) // near-black: saves power on AMOLED
 
           // ---------- date styles ----------
           private fun LocalDate.f(p: String) = format(DateTimeFormatter.ofPattern(p, Locale.getDefault()))
           val dateStyles = listOf(
-              "Classic" to { d: LocalDate -> d.f("EEEE, d MMMM") },
-              "Short" to { d: LocalDate -> d.f("EEE d MMM") },
+              "Compact" to { d: LocalDate -> d.f("d MMM yyyy") },
               "Numeric" to { d: LocalDate -> d.f("dd · MM · yyyy") },
-              "Long" to { d: LocalDate -> d.f("EEEE, d MMMM yyyy") },
-              "Journal" to { d: LocalDate -> d.f("MMMM d") },
+              "Long" to { d: LocalDate -> d.f("d MMMM yyyy") },
+              "Month day" to { d: LocalDate -> d.f("MMMM d") },
+              "Short" to { d: LocalDate -> d.f("d MMM") },
               "Day of year" to { d: LocalDate -> "day ${d.dayOfYear} of ${d.year}" },
-              "Week" to { d: LocalDate -> "week ${d.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)} · ${d.f("EEEE")}" },
+              "Week" to { d: LocalDate -> "week ${d.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)}" },
           )
 
           // ---------- prefs ----------
           class Prefs(c: Context) {
               private val sp = c.getSharedPreferences("paper", 0)
               var dateStyle by mutableIntStateOf(sp.getInt("ds", 0))
-              var upper by mutableStateOf(sp.getBoolean("up", false))
+              var upper by mutableStateOf(sp.getBoolean("up", true))
               var showTime by mutableStateOf(sp.getBoolean("st", true))
               var h24 by mutableStateOf(sp.getBoolean("h24", false))
               var theme by mutableIntStateOf(sp.getInt("th", 0)) // 0 paper, 1 night, 2 system
+              var texture by mutableStateOf(sp.getBoolean("tx", true))
+              var headline by mutableIntStateOf(sp.getInt("hd", 0)) // 0 weekday, 1 time, 2 date
               val pinned = mutableStateListOf<String>().apply { addAll(sp.getString("pin", "")!!.split("\n").filter { it.isNotEmpty() }) }
               fun save() = sp.edit().putInt("ds", dateStyle).putBoolean("up", upper).putBoolean("st", showTime)
-                  .putBoolean("h24", h24).putInt("th", theme).putString("pin", pinned.joinToString("\n")).apply()
+                  .putBoolean("h24", h24).putInt("th", theme).putBoolean("tx", texture).putInt("hd", headline).putString("pin", pinned.joinToString("\n")).apply()
               fun dateText(d: LocalDate): String =
                   dateStyles[dateStyle.coerceIn(dateStyles.indices)].second(d).let { if (upper) it.uppercase() else it }
           }
@@ -237,7 +234,7 @@ jobs:
           // ---------- small ui helpers ----------
           @Composable
           fun T(s: String, c: Color, size: Int = 18, m: Modifier = Modifier, w: FontWeight? = null, spacing: Int = 0) =
-              BasicText(s, m, style = TextStyle(color = c, fontSize = size.sp, fontFamily = FontFamily.Serif, fontWeight = w, letterSpacing = spacing.sp))
+              BasicText(s, m, style = TextStyle(color = c, fontSize = size.sp, fontFamily = FontFamily.SansSerif, fontWeight = w, letterSpacing = spacing.sp))
 
           @OptIn(ExperimentalFoundationApi::class)
           @Composable
@@ -259,6 +256,7 @@ jobs:
               var apps by remember { mutableStateOf(emptyList<App>()) }
               var now by remember { mutableStateOf(LocalDateTime.now()) }
               var menu by remember { mutableStateOf<App?>(null) }
+              var letter by remember { mutableStateOf<Char?>(null) }
               val scope = rememberCoroutineScope()
               val view = LocalView.current
 
@@ -287,10 +285,10 @@ jobs:
               BackHandler(screen != Screen.Home) { screen = Screen.Home }
 
               val run: (App) -> Unit = { launch(ctx, it); screen = Screen.Home }
-              Box(Modifier.fillMaxSize().background(pal.bg).systemBarsPadding()) {
+              Box(Modifier.fillMaxSize().paperTexture(pal, p.texture).systemBarsPadding()) {
                   when (screen) {
-                      Screen.Home -> Home(p, pal, now, apps, { screen = it }, run) { menu = it }
-                      Screen.Drawer -> Drawer(pal, apps, run) { menu = it }
+                      Screen.Home -> Home(p, pal, now, apps, { sc, l -> letter = l; screen = sc }, run) { menu = it }
+                      Screen.Drawer -> Drawer(pal, apps, letter, run) { menu = it }
                       Screen.Settings -> SettingsScreen(p, pal, now.toLocalDate()) { screen = Screen.Home }
                   }
               }
@@ -314,47 +312,164 @@ jobs:
               }
           }
 
+          // ---------- paper texture (drawn once, static) ----------
+          fun Modifier.paperTexture(pal: Palette, on: Boolean): Modifier =
+              if (!on || pal.dark) background(pal.bg) else drawWithCache {
+                  onDrawBehind {
+                      drawRect(pal.bg)
+                      val r = Random(7); val w = size.width; val h = size.height
+                      repeat(6) {
+                          val y = r.nextFloat() * h
+                          drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(0.045f), Color.Transparent), startY = y - 260f, endY = y + 260f))
+                      }
+                      repeat(16) {
+                          val a = Offset(r.nextFloat() * w, r.nextFloat() * h)
+                          val t = r.nextFloat() * PI.toFloat()
+                          val len = (0.2f + r.nextFloat() * 0.5f) * h
+                          val b = a + Offset(cos(t) * len, sin(t) * len)
+                          drawLine(Color.Black.copy(0.07f), a, b, 2.5f)
+                          drawLine(Color.White.copy(0.6f), a + Offset(3f, 3f), b + Offset(3f, 3f), 2.5f)
+                      }
+                  }
+              }
+
+          // ---------- icons: outline glyph if known, otherwise first 2 letters ----------
+          val glyphs = mapOf(
+              "com.samsung.android.dialer" to "phone", "com.google.android.dialer" to "phone", "com.android.dialer" to "phone",
+              "com.whatsapp" to "whatsapp", "com.whatsapp.w4b" to "whatsapp",
+              "com.samsung.android.messaging" to "chat", "com.google.android.apps.messaging" to "chat",
+              "com.sec.android.app.camera" to "camera", "com.android.camera" to "camera", "com.android.camera2" to "camera",
+              "com.android.chrome" to "globe", "com.sec.android.app.sbrowser" to "globe", "org.mozilla.firefox" to "globe",
+              "com.google.android.gm" to "mail", "com.samsung.android.email.provider" to "mail",
+              "com.google.android.apps.maps" to "pin", "com.android.settings" to "gear",
+              "com.google.android.youtube" to "youtube", "com.instagram.android" to "instagram",
+              "com.sec.android.gallery3d" to "gallery", "com.google.android.apps.photos" to "gallery",
+              "com.sec.android.app.clockpackage" to "clock", "com.google.android.deskclock" to "clock",
+              "com.facebook.katana" to "f", "com.twitter.android" to "X",
+          )
+
+          fun mono(l: String) = l.filter { it.isLetterOrDigit() }.take(2).lowercase().replaceFirstChar { it.uppercase() }.ifEmpty { "?" }
+
+          fun DrawScope.glyph(kind: String, c: Color) {
+              val s = size.minDimension; val w = s * 0.07f
+              val st = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round)
+              fun o(x: Float, y: Float) = Offset(x * s / 100, y * s / 100)
+              fun sz(x: Float, y: Float) = Size(x * s / 100, y * s / 100)
+              fun box(x: Float, y: Float, wd: Float, ht: Float, r: Float) = drawRoundRect(c, o(x, y), sz(wd, ht), CornerRadius(r * s / 100), style = st)
+              fun ring(x: Float, y: Float, r: Float) = drawCircle(c, r * s / 100, o(x, y), style = st)
+              fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(c, o(x1, y1), o(x2, y2), w, StrokeCap.Round)
+              fun poly(vararg v: Float, fill: Boolean = false) = drawPath(Path().apply {
+                  moveTo(v[0] * s / 100, v[1] * s / 100)
+                  for (i in 2 until v.size step 2) lineTo(v[i] * s / 100, v[i + 1] * s / 100)
+                  if (fill) close()
+              }, c, style = if (fill) Fill else st)
+              fun handset(x1: Float, y1: Float, cx: Float, cy: Float, x2: Float, y2: Float, k: Float) = drawPath(Path().apply {
+                  moveTo(x1 * s / 100, y1 * s / 100); quadraticBezierTo(cx * s / 100, cy * s / 100, x2 * s / 100, y2 * s / 100)
+              }, c, style = Stroke(w * k, cap = StrokeCap.Round))
+              when (kind) {
+                  "phone" -> handset(34f, 30f, 32f, 68f, 70f, 66f, 1.7f)
+                  "whatsapp" -> { ring(50f, 50f, 26f); handset(41f, 40f, 40f, 60f, 60f, 59f, 1.5f); line(31f, 72f, 35f, 63f) }
+                  "chat" -> { box(27f, 30f, 46f, 32f, 8f); poly(40f, 62f, 36f, 74f, 50f, 62f) }
+                  "camera" -> { box(26f, 36f, 48f, 34f, 6f); ring(50f, 53f, 9f); poly(40f, 36f, 44f, 30f, 56f, 30f, 60f, 36f) }
+                  "globe" -> { ring(50f, 50f, 24f); drawOval(c, o(40f, 26f), sz(20f, 48f), style = st); line(26f, 50f, 74f, 50f) }
+                  "mail" -> { box(26f, 34f, 48f, 32f, 4f); poly(26f, 37f, 50f, 54f, 74f, 37f) }
+                  "pin" -> { ring(50f, 42f, 16f); poly(37f, 53f, 50f, 76f, 63f, 53f); drawCircle(c, 4f * s / 100, o(50f, 42f)) }
+                  "gear" -> { ring(50f, 50f, 13f); for (i in 0 until 8) { val t = i * PI.toFloat() / 4; line(50f + 20f * cos(t), 50f + 20f * sin(t), 50f + 26f * cos(t), 50f + 26f * sin(t)) } }
+                  "youtube" -> { box(24f, 34f, 52f, 32f, 10f); poly(44f, 43f, 44f, 57f, 58f, 50f, fill = true) }
+                  "instagram" -> { box(28f, 28f, 44f, 44f, 12f); ring(50f, 50f, 10f); drawCircle(c, 2.5f * s / 100, o(63f, 37f)) }
+                  "gallery" -> { box(26f, 30f, 48f, 40f, 4f); ring(40f, 43f, 4f); poly(26f, 66f, 44f, 50f, 56f, 60f, 64f, 54f, 74f, 64f) }
+                  "clock" -> { ring(50f, 50f, 24f); line(50f, 50f, 50f, 34f); line(50f, 50f, 62f, 56f) }
+              }
+          }
+
+          @Composable
+          fun AppIcon(a: App, pal: Palette, size: Dp = 46.dp) {
+              val kind = glyphs[a.cn.packageName]
+              Box(Modifier.size(size).border(1.5.dp, pal.ink, RoundedCornerShape(30)), contentAlignment = Alignment.Center) {
+                  when {
+                      kind == null -> T(mono(a.label), pal.ink, (size.value * 0.36f).toInt(), w = FontWeight.Medium)
+                      kind.length == 1 -> T(kind, pal.ink, (size.value * 0.5f).toInt(), w = FontWeight.Black)
+                      else -> Canvas(Modifier.fillMaxSize()) { glyph(kind, pal.ink) }
+                  }
+              }
+          }
+
           // ---------- home ----------
           @Composable
-          fun Home(p: Prefs, pal: Palette, now: LocalDateTime, apps: List<App>, open: (Screen) -> Unit, run: (App) -> Unit, menu: (App) -> Unit) {
+          fun Home(p: Prefs, pal: Palette, now: LocalDateTime, apps: List<App>, open: (Screen, Char?) -> Unit, run: (App) -> Unit, menu: (App) -> Unit) {
               var drag by remember { mutableFloatStateOf(0f) }
-              Column(
+              val d = now.toLocalDate()
+              val clock = now.format(DateTimeFormatter.ofPattern(if (p.h24) "HH:mm" else "h:mm"))
+              val head = when (p.headline) { 0 -> d.f("EEEE").uppercase(); 1 -> clock; else -> d.f("d MMM").uppercase() }
+              val letters = remember { listOf("★") + ('A'..'Z').map { it.toString() } + "•" }
+              Box(
                   Modifier.fillMaxSize()
-                      .pointerInput(Unit) { detectTapGestures(onLongPress = { open(Screen.Settings) }) }
+                      .pointerInput(Unit) { detectTapGestures(onLongPress = { open(Screen.Settings, null) }) }
                       .pointerInput(Unit) {
-                          detectVerticalDragGestures(onDragStart = { drag = 0f }, onDragEnd = { if (drag < -150f) open(Screen.Drawer) }) { _, d -> drag += d }
+                          detectVerticalDragGestures(onDragStart = { drag = 0f }, onDragEnd = { if (drag < -150f) open(Screen.Drawer, null) }) { _, dy -> drag += dy }
                       }
-                      .padding(horizontal = 32.dp, vertical = 48.dp),
-                  verticalArrangement = Arrangement.SpaceBetween
               ) {
-                  Column(Modifier.padding(top = 64.dp)) {
-                      if (p.showTime) T(now.format(DateTimeFormatter.ofPattern(if (p.h24) "HH:mm" else "h:mm")), pal.ink, 76, w = FontWeight.Light)
-                      T(p.dateText(now.toLocalDate()), pal.faint, 18, spacing = 1)
+                  Column(Modifier.fillMaxSize().padding(start = 32.dp, end = 52.dp, top = 56.dp, bottom = 40.dp)) {
+                      T("”", pal.ink, 80, w = FontWeight.Black)
+                      BasicText(head, maxLines = 1, softWrap = false, style = TextStyle(color = pal.ink, fontSize = 44.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Black, letterSpacing = (-1).sp))
+                      T("welcome back" + if (p.showTime && p.headline != 1) " · $clock" else "", pal.faint, 13, Modifier.padding(top = 12.dp))
+                      Row(Modifier.fillMaxWidth().padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                          Box(Modifier.weight(1f).height(1.dp).background(pal.ink))
+                          T(p.dateText(d), pal.ink, 12, Modifier.padding(start = 12.dp), FontWeight.Medium)
+                      }
+                      Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+                          val list = p.pinned.mapNotNull { k -> apps.find { it.key == k } }
+                          if (list.isEmpty()) T("swipe up for apps · hold to customise", pal.faint, 14)
+                          list.forEach { a ->
+                              Row(Modifier.fillMaxWidth().tap({ menu(a) }) { run(a) }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                  AppIcon(a, pal)
+                                  T(a.label, pal.ink, 18, Modifier.padding(start = 18.dp))
+                              }
+                          }
+                      }
                   }
-                  Column {
-                      val list = p.pinned.mapNotNull { k -> apps.find { it.key == k } }
-                      if (list.isEmpty()) T("swipe up for apps · hold to customise", pal.faint, 14)
-                      list.forEach { a -> T(a.label.lowercase(), pal.ink, 26, Modifier.fillMaxWidth().tap({ menu(a) }) { run(a) }.padding(vertical = 10.dp)) }
+                  Column(
+                      Modifier.align(Alignment.CenterEnd).fillMaxHeight(0.7f).width(36.dp).pointerInput(Unit) {
+                          detectTapGestures { o ->
+                              val i = (o.y / size.height * letters.size).toInt().coerceIn(0, letters.size - 1)
+                              when (i) { 0 -> open(Screen.Settings, null); letters.size - 1 -> open(Screen.Drawer, '#'); else -> open(Screen.Drawer, 'A' + (i - 1)) }
+                          }
+                      },
+                      horizontalAlignment = Alignment.CenterHorizontally
+                  ) {
+                      letters.forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { T(it, pal.faint, 11) } }
                   }
               }
           }
 
           // ---------- drawer ----------
           @Composable
-          fun Drawer(pal: Palette, apps: List<App>, run: (App) -> Unit, menu: (App) -> Unit) {
+          fun Drawer(pal: Palette, apps: List<App>, letter: Char?, run: (App) -> Unit, menu: (App) -> Unit) {
               var q by remember { mutableStateOf("") }
               val list = remember(q, apps) { apps.filter { it.label.contains(q.trim(), true) } }
+              val state = rememberLazyListState()
+              LaunchedEffect(letter, apps) {
+                  if (letter != null) {
+                      val i = apps.indexOfFirst { val c = it.label.firstOrNull()?.uppercaseChar(); if (letter == '#') c?.isLetter() != true else c == letter }
+                      if (i >= 0) state.scrollToItem(i)
+                  }
+              }
               Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 32.dp)) {
                   BasicTextField(
                       q, { q = it }, Modifier.fillMaxWidth().padding(vertical = 24.dp), singleLine = true,
-                      textStyle = TextStyle(color = pal.ink, fontSize = 22.sp, fontFamily = FontFamily.Serif),
+                      textStyle = TextStyle(color = pal.ink, fontSize = 22.sp, fontFamily = FontFamily.SansSerif),
                       cursorBrush = SolidColor(pal.ink),
                       keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                       keyboardActions = KeyboardActions(onGo = { list.firstOrNull()?.let(run) }),
                       decorationBox = { inner -> Box { if (q.isEmpty()) T("search", pal.faint, 22); inner() } }
                   )
-                  LazyColumn {
-                      items(list, key = { it.key }) { a -> T(a.label, pal.ink, 20, Modifier.fillMaxWidth().tap({ menu(a) }) { run(a) }.padding(vertical = 12.dp)) }
+                  LazyColumn(state = state) {
+                      items(list, key = { it.key }) { a ->
+                          Row(Modifier.fillMaxWidth().tap({ menu(a) }) { run(a) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                              AppIcon(a, pal, 38.dp)
+                              T(a.label, pal.ink, 18, Modifier.padding(start = 16.dp))
+                          }
+                      }
                   }
               }
           }
@@ -371,6 +486,8 @@ jobs:
                       Opt(pal, (if (p.dateStyle == i) "● " else "○ ") + s.second(today)) { set { dateStyle = i } }
                   }
                   item { Spacer(Modifier.height(24.dp)); T("display", pal.faint, 14, Modifier.padding(vertical = 8.dp)) }
+                  item { Opt(pal, "headline", listOf("weekday", "time", "date")[p.headline]) { set { headline = (headline + 1) % 3 } } }
+                  item { Opt(pal, "paper texture", onOff(p.texture)) { set { texture = !texture } } }
                   item { Opt(pal, "uppercase date", onOff(p.upper)) { set { upper = !upper } } }
                   item { Opt(pal, "show clock", onOff(p.showTime)) { set { showTime = !showTime } } }
                   item { Opt(pal, "24-hour clock", onOff(p.h24)) { set { h24 = !h24 } } }
@@ -380,6 +497,30 @@ jobs:
                   item { Opt(pal, "done") { close() } }
               }
           }
+          PAPER_EOF
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'PAPER_EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/paper_bg"/>
+              <foreground android:drawable="@drawable/ic_fg"/>
+          </adaptive-icon>
+          PAPER_EOF
+          cat > app/src/main/res/values/themes.xml <<'PAPER_EOF'
+          <resources>
+              <style name="Theme.Paper" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">#EFECE4</item>
+              </style>
+          </resources>
+          PAPER_EOF
+          cat > app/src/main/res/values/colors.xml <<'PAPER_EOF'
+          <resources>
+              <color name="paper_bg">#EFECE4</color>
+          </resources>
+          PAPER_EOF
+          cat > app/src/main/res/drawable/ic_fg.xml <<'PAPER_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#1E1C1A" android:pathData="M36,30h36v48h-36z"/>
+              <path android:fillColor="#EFECE4" android:pathData="M42,40h24v3h-24z M42,48h24v3h-24z M42,56h16v3h-16z"/>
+          </vector>
           PAPER_EOF
       - name: Create signing key
         run: |
@@ -393,6 +534,6 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Paper Launcher build ${{ github.run_number }}
+          tag_name: paper-${{ github.run_number }}
+          name: Paper Launcher v2 build ${{ github.run_number }}
           files: app/build/outputs/apk/release/*.apk
