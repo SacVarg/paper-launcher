@@ -17,7 +17,7 @@ jobs:
           gradle-version: 8.9
       - name: Create project files
         run: |
-          mkdir -p app/src/main/java/com/paper/launcher app/src/main/res/values
+          mkdir -p app app/src/main app/src/main/java/com/paper/launcher app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26 app/src/main/res/values
           cat > settings.gradle.kts <<'PAPER_EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
@@ -80,7 +80,7 @@ jobs:
                       <category android:name="android.intent.category.LAUNCHER" />
                   </intent>
               </queries>
-              <application android:label="Paper" android:theme="@style/Theme.Paper" android:allowBackup="false">
+              <application android:label="Paper" android:icon="@mipmap/ic_launcher" android:theme="@style/Theme.Paper" android:allowBackup="false">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
@@ -92,6 +92,10 @@ jobs:
                           <category android:name="android.intent.category.HOME" />
                           <category android:name="android.intent.category.DEFAULT" />
                       </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
                   </activity>
               </application>
           </manifest>
@@ -102,6 +106,23 @@ jobs:
                   <item name="android:windowBackground">#F3EDE0</item>
               </style>
           </resources>
+          PAPER_EOF
+          cat > app/src/main/res/values/colors.xml <<'PAPER_EOF'
+          <resources>
+              <color name="paper_bg">#F3EDE0</color>
+          </resources>
+          PAPER_EOF
+          cat > app/src/main/res/drawable/ic_fg.xml <<'PAPER_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#2A2622" android:pathData="M36,30h36v48h-36z"/>
+              <path android:fillColor="#F3EDE0" android:pathData="M42,40h24v3h-24z M42,48h24v3h-24z M42,56h16v3h-16z"/>
+          </vector>
+          PAPER_EOF
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'PAPER_EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/paper_bg"/>
+              <foreground android:drawable="@drawable/ic_fg"/>
+          </adaptive-icon>
           PAPER_EOF
           cat > app/src/main/java/com/paper/launcher/MainActivity.kt <<'PAPER_EOF'
           package com.paper.launcher
@@ -190,6 +211,7 @@ jobs:
               val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
               return pm.queryIntentActivities(i, 0)
                   .map { App(it.loadLabel(pm).toString(), ComponentName(it.activityInfo.packageName, it.activityInfo.name)) }
+                  .filter { it.cn.packageName != c.packageName }
                   .sortedBy { it.label.lowercase() }
           }
 
